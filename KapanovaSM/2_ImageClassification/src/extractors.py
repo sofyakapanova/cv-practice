@@ -183,7 +183,6 @@ class OrbExtractor(ClassicalExtractor):
     def _postprocess(self, descriptors):
         return np.unpackbits(descriptors, axis=1).astype(np.float32)
 
-
 class CnnExtractorBase(FeatureExtractor):
     """Базовый класс извлечения признаков со сверточного слоя CNN."""
 
@@ -193,7 +192,8 @@ class CnnExtractorBase(FeatureExtractor):
     default_layer = None
 
     def __init__(self, layer=None, input_size=320, device="auto", l2_normalize=True):
-        self.layer = layer or self.default_layer
+        # 1. Разрешаем имя слоя ДО построения модели.
+        self.layer = self._resolve_layer(layer)
         self.input_size = input_size
         self.l2_normalize = l2_normalize
         self.device = self._resolve_device(device)
@@ -204,11 +204,38 @@ class CnnExtractorBase(FeatureExtractor):
             "l2_normalize": l2_normalize,
         }
 
+        # 2. Строим модель и проверяем, что слой в ней есть.
         model = self._build_model().eval()
+        self._validate_layer(model, self.layer)
+
+        # 3. Только теперь обрезаем граф по слою.
         self.model = create_feature_extractor(
             model, return_nodes={self.layer: "features"}
         ).to(self.device)
         self._descriptor_size = None
+
+    @classmethod
+    def _resolve_layer(cls, layer):
+        """Возвращает явно заданный слой или default_layer наследника."""
+        resolved = layer or cls.default_layer
+        if not resolved:
+            raise ValueError(
+                f"Для {cls.name} не задан слой извлечения признаков. "
+                f"Передайте --layer или определите default_layer в классе."
+            )
+        return resolved
+
+    @staticmethod
+    def _validate_layer(model, layer):
+        """Проверяет, что слой существует в модели, до загрузки весов."""
+        try:
+            create_feature_extractor(model, return_nodes={layer: "features"})
+        except Exception as e:
+            raise ValueError(
+                f"Слой '{layer}' не найден в модели {type(model).__name__}. "
+                f"Проверьте имя (например, 'layer4' для ResNet-50, "
+                f"'features.8' для EfficientNet-B0)."
+            ) from e
 
     @staticmethod
     def _resolve_device(device):
@@ -227,6 +254,7 @@ class CnnExtractorBase(FeatureExtractor):
 
     @abstractmethod
     def _build_model(self):
+        """Создаёт модель torchvision с весами ImageNet."""
         pass
 
     def preprocess(self, image):
@@ -264,7 +292,6 @@ class CnnExtractorBase(FeatureExtractor):
                 np.zeros((self.input_size, self.input_size, 3), np.uint8)
             )
         return self._descriptor_size
-
 
 class ResNet50Extractor(CnnExtractorBase):
     """ResNet-50, веса ImageNet. Слой по умолчанию — последний residual-блок."""
