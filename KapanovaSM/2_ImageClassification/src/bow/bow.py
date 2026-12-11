@@ -1,8 +1,5 @@
 """Мешок визуальных слов: словарь (K-средних), BoW-гистограммы и классификатор.
-
-API:
     bow = BagOfWords(extractor=..., vocab_size=..., classifier=...)
-    bow.train(images, labels)             # labels: List[str], изображения в памяти
     bow.train_from_paths(paths, labels)   # потоковый режим (рекомендуется)
     bow.predict(image_bgr) -> str
     bow.save_model(path)
@@ -234,27 +231,6 @@ class BagOfWords:
         print("[BoW] обучение завершено", flush=True)
         logger.info("Модель обучена: %d объектов, %d признаков", *H.shape)
 
-    def train(self, train_images: Sequence[np.ndarray], train_labels: Sequence[str]) -> None:
-        """Дескрипторы -> словарь -> гистограммы -> классификатор.
-
-        train_images должны быть BGR (как их ожидает ClassicalExtractor
-        и CnnExtractorBase.preprocess).
-        """
-        if len(train_images) != len(train_labels):
-            raise ValueError("Число изображений и меток не совпадает")
-        if not train_images:
-            raise ValueError("Пустая обучающая выборка")
-
-        print("[BoW] старт обучения: извлекаю дескрипторы", flush=True)
-        descriptors = []
-        total = len(train_images)
-        for i, img in enumerate(train_images, 1):
-            if i % 50 == 0 or i == total:
-                print(f"[BoW] дескрипторы: {i}/{total}", flush=True)
-            _, desc = self.extractor.detect_and_compute(img)
-            descriptors.append(desc if desc is not None else np.empty((0, 0), dtype=np.float32))
-
-        self._fit_from_descriptors(descriptors, train_labels)
 
     def train_from_paths(self, image_paths: Sequence, labels: Sequence[str]) -> None:
         """Потоковое обучение: читает изображения по одному, не держит их в памяти."""
@@ -279,6 +255,9 @@ class BagOfWords:
                 descriptors.append(np.empty((0, 0), dtype=np.float32))
                 continue
             img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
+            # detect_and_compute возвращает (keypoints, descriptors);
+            #_ — ключевые точки не нужны, пропускаем;
+            # desc — матрица N×D (дескрипторы).
             _, desc = self.extractor.detect_and_compute(img_bgr)
             descriptors.append(desc if desc is not None else np.empty((0, 0), dtype=np.float32))
             del img_rgb, img_bgr
@@ -289,6 +268,7 @@ class BagOfWords:
             "Дескрипторы: %.1f с, пропущено битых: %d",
             time.perf_counter() - t0, skipped,
         )
+        # Передаём накопленные дескрипторы в общую логику обучения:
         self._fit_from_descriptors(descriptors, labels)
         del descriptors
         gc.collect()
