@@ -72,27 +72,33 @@ class BagOfWords:
             )
 
         self.extractor = extractor
-        self.vocab_size = int(vocab_size)
+        self.vocab_size = int(vocab_size) #K — число визуальных слов
         self.classifier_name = classifier
-        self.max_descriptors = int(max_descriptors)
+        self.max_descriptors = int(max_descriptors) #лимит для k-mean
         self.random_state = int(random_state)
 
-        self.vocabulary: Optional[np.ndarray] = None
-        self.classifier = None
+        self.vocabulary: Optional[np.ndarray] = None #словарь
+        self.classifier = None #обученный классификатор
         self.class_names: Optional[List[str]] = None
-        self.is_fitted = False
+        self.is_fitted = False #флаг «модель обучена». Проверяется в predict/save_model.
 
     # ---------- словарь ----------
-
+    # строит словарь визуальных слов — матрицу K×D — через k-means по дескрипторам всех обучающих картинок.
+    #длина одного дескриптора D
     def build_vocabulary(self, descriptor_list: Sequence[np.ndarray]) -> np.ndarray:
+        #фильтрация — отбрасываем None и пустые (битые картинки).
         nonempty = [d for d in descriptor_list if d is not None and len(d) > 0]
         if not nonempty:
             raise ValueError(
                 "Не найдено ни одного дескриптора для построения словаря. "
                 "Проверьте экстрактор и входные изображения."
             )
-        dims = nonempty[0].shape[1]
-        all_descriptors = np.vstack(nonempty).astype(np.float32)
+        dims = nonempty[0].shape[1] #D — длина дескриптора (одинакова для метода)
+        #склейка — все дескрипторы в одну матрицу (ΣN)×D
+        all_descriptors = np.vstack(nonempty).astype(np.float32)  # объединяет массивы по вертикали
+        
+        #подвыборка — если > max_descriptors (200k), случайная с фиксированным seed (воспроизводимо).
+        # зачем — k-means на миллионах векторов долгий и тяжёлый по памяти.
         rng = np.random.default_rng(self.random_state)
         if len(all_descriptors) > self.max_descriptors:
             idx = rng.choice(len(all_descriptors), self.max_descriptors, replace=False)
@@ -115,6 +121,7 @@ class BagOfWords:
             )
 
         start = time.perf_counter()
+        # k-means: группирует дескрипторы в K кластеров = число визуальных слов. Центр кластера — покомпонентное среднее дескрипторов кластера.
         clustering = MiniBatchKMeans(
             n_clusters=self.vocab_size,
             batch_size=1024,
@@ -125,6 +132,7 @@ class BagOfWords:
             verbose=0,
         )
         clustering.fit(all_descriptors)
+        #Сохранить центры = словарь — центры кластеров K×D. Каждый центр = усреднённый «типичный» дескриптор = визуальное слово.
         self.vocabulary = clustering.cluster_centers_.astype(np.float32)
         elapsed = time.perf_counter() - start
         print(f"[BoW] словарь построен за {elapsed:.1f} с", flush=True)
@@ -132,22 +140,30 @@ class BagOfWords:
         return self.vocabulary
 
     # ---------- гистограммы ----------
-
-    def compute_histogram(self, descriptors: np.ndarray) -> np.ndarray:
+    # для каждого дескриптора находит ближайшее слово словаря, считает частоты попаданий в каждое слово и нормирует
+    def compute_histogram(self, descriptors: np.ndarray) -> np.ndarray: 
         if self.vocabulary is None:
             raise RuntimeError("Словарь не построен")
         if descriptors is None or len(descriptors) == 0:
             return np.zeros(self.vocab_size, dtype=np.float32)
         d = descriptors.astype(np.float32)
+        # имеем d и self.vocabulary — словарь, форма K×D (K визуальных слов, каждое длины D).
+        #  для каждого из N дескрипторов найти ближайшее из K слов
         distances = (
             np.sum(self.vocabulary ** 2, axis=1)[None, :]
             - 2.0 * d @ self.vocabulary.T
         )
-        words = np.argmin(distances, axis=1)
-        hist = np.bincount(words, minlength=self.vocab_size).astype(np.float32)
-        s = hist.sum()
-        return hist / s if s > 0 else hist
 
+        # для каждой строки (дескриптора) берём индекс минимального значения по столбцам (словам)
+        words = np.argmin(distances, axis=1) #ближайшее слово — argmin по строке → N индексов (0..K−1)
+
+        #частоты — bincount считает, сколько раз каждый индекс встретился → длина K.
+        hist = np.bincount(words, minlength=self.vocab_size).astype(np.float32)
+        s = hist.sum() 
+        #нормировка 
+        return hist / s if s > 0 else hist #Картинки с разным N (числом дескр-в) становятся сопоставимыми.
+
+    #обёртка — список дескрипторов → матрица M×K M картинок, K признаков
     def compute_histograms(self, descriptor_list: Sequence[np.ndarray]) -> np.ndarray:
         return np.vstack([self.compute_histogram(d) for d in descriptor_list])
 
@@ -169,41 +185,50 @@ class BagOfWords:
             "Обучение классификатора '%s' на %d гистограммах (%d классов)",
             self.classifier_name, len(histograms), len(self.class_names),
         )
+        #создание — экземпляр из CLASSIFIERS по имени.
         self.classifier = CLASSIFIERS[self.classifier_name](self.random_state)
-        self.classifier.fit(histograms, np.asarray(labels))
+        #обучение — fit(H, y): H = M×K (гистограммы), y = индексы классов.
+        self.classifier.fit(histograms, np.asarray(labels)) #преобразует входные данные в массив
         self.is_fitted = True
 
-    def _labels_to_y(self, raw_labels: Sequence):
-        raw = list(raw_labels)
+    def _labels_to_y(self, raw_labels: Sequence): #он переводит метки классов (строки вроде "eiffel_tower", "big_ben") в числовые индексы
+        raw = list(raw_labels) 
         if all(isinstance(x, (int, np.integer)) for x in raw):
+            #Зачем сортировка уникальных классов: чтобы порядок классов был детерминированным. Без сортировки порядок зависел бы от порядка файлов — при повторном обучении индексы могли бы соответствовать разным классам, и модель «сломалась» бы.
             class_names = sorted({int(x) for x in raw})
-            name_to_idx = {n: i for i, n in enumerate(class_names)}
-            y = np.array([name_to_idx[int(l)] for l in raw], dtype=np.int64)
+            name_to_idx = {n: i for i, n in enumerate(class_names)} #Построить словарь «имя → индекс»
+            y = np.array([name_to_idx[int(l)] for l in raw], dtype=np.int64) #Для каждой исходной метки берём её индекс:
             return y, [str(c) for c in class_names]
         else:
             class_names = sorted({str(x) for x in raw})
             name_to_idx = {n: i for i, n in enumerate(class_names)}
             y = np.array([name_to_idx[str(l)] for l in raw], dtype=np.int64)
-            return y, class_names
+            return y, class_names #y — числовые метки для classifier.fit;
+            #class_names — список имён по порядку индексов
 
-    def _fit_from_descriptors(self, descriptors, labels):
+    def _fit_from_descriptors(self, descriptors, labels): # общая логика обучения
+        # связывает все шаги обучения в одну цепочку.
+        # Почему отдельный метод: его вызывают и train, и train_from_paths. Они отличаются только способом получения дескрипторов
         print("[BoW] строю словарь", flush=True)
         t0 = time.perf_counter()
-        self.build_vocabulary(descriptors)
+        # k-means по всем дескрипторам → словарь K×D в self.vocabulary.
+        self.build_vocabulary(descriptors) #k-means по всем дескрипторам → словарь K×D в self.vocabulary.
         logger.info("Словарь: %.1f с", time.perf_counter() - t0)
 
         print("[BoW] считаю гистограммы", flush=True)
         t0 = time.perf_counter()
         hists = [self.compute_histogram(d) for d in descriptors]
-        H = np.vstack(hists)
+        # шаг 2: матрица гистограмм M
+        H = np.vstack(hists) 
         del hists
         logger.info("Гистограммы: %.1f с (матрица %s)", time.perf_counter() - t0, H.shape)
-
+        # шаг 3: метки → индексы
         y, class_names = self._labels_to_y(labels)
         self.class_names = class_names
 
         print(f"[BoW] обучаю {self.classifier_name} на {H.shape[0]} x {H.shape[1]}", flush=True)
         t0 = time.perf_counter()
+        # шаг 4: обучение классификатора
         self.fit_classifier(H, y, class_names)
         logger.info("Классификатор: %.1f с", time.perf_counter() - t0)
         print("[BoW] обучение завершено", flush=True)
@@ -271,17 +296,26 @@ class BagOfWords:
     # ---------- предсказание ----------
 
     def predict_histograms(self, histograms: np.ndarray) -> np.ndarray:
-        if not self.is_fitted:
+        if not self.is_fitted: #проверка is_fitted + classifier.predict. 
             raise RuntimeError("Модель не обучена")
         return self.classifier.predict(histograms)
 
     def predict(self, image_bgr: np.ndarray) -> str:
         """Предсказание класса для одного BGR-изображения."""
+        #шаг 1: картинка → дескрипторы
+        #detect_and_compute возвращает два значения: (keypoints, descriptors).
+        # _ — «не нужны ключевые точки, пропускаю».
+        #desc — матрица дескрипторов N×D (N дескрипторов длины D).
         if not self.is_fitted:
             raise ValueError("Модель не обучена — вызовите train() или load_model()")
         _, desc = self.extractor.detect_and_compute(image_bgr)
+        #Шаг 2: дескрипторы → гистограмма
+        #Для каждого дескриптора — ближайшее слово из словаря. Считаются частоты → нормировка.
+        #  Результат: вектор длины K (гистограмма).
         hist = self.compute_histogram(desc)
+        # Шаг 3: гистограмма → классификатор
         idx = int(self.predict_histograms(hist[None, :])[0])
+        # индекс → имя класса
         return str(self.class_names[idx])
 
     # ---------- сохранение / загрузка ----------
@@ -308,9 +342,11 @@ class BagOfWords:
         state = joblib.load(path)
         if state.get("format_version") != 2:
             raise ValueError("Устаревший формат модели: переобучите модель")
+        # Пересоздаёт экстрактор через FeatureExtractor.create(name, **params) — тот же самый, что при обучении
         self.extractor = FeatureExtractor.create(
             state["extractor_name"], **state["extractor_params"]
-        )
+        ) 
+        #Восстанавливает все поля:
         self.vocab_size = state["vocab_size"]
         self.classifier_name = state["classifier_name"]
         self.max_descriptors = state["max_descriptors"]
