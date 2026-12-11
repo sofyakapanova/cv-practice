@@ -52,14 +52,16 @@ class FeatureExtractor(ABC):
     @abstractmethod
     def descriptor_size(self):
         """Размерность D одного дескриптора после преобразования к float32."""
-
+    # D — длина одного дескриптора. Фиксирована методом: 128/256/2048/1280.
+    
     def get_params(self):
-        """Параметры конструктора; сохраняются в файл модели."""
+        #параметры конструктора— сохраняются в файл модели. При загрузке экстрактор пересоздаётся ТЕМ ЖЕ.
         return dict(self._params)
 
 
 def resize_keep_aspect(image, max_side, interpolation=cv2.INTER_AREA):
     """Уменьшает изображение с сохранением пропорций, если большая сторона длиннее max_side."""
+    # для SIFT/ORB: они работают с любым размером, но большие картинки — долго.
     if image is None or not isinstance(image, np.ndarray) or image.size == 0:
         raise ValueError("Некорректное изображение для ресайза")
 
@@ -84,13 +86,11 @@ class ClassicalExtractor(FeatureExtractor):
     def __init__(self, image_size=300, nfeatures=1000):
         self._params = {"image_size": image_size, "nfeatures": nfeatures}
         self.image_size = image_size
-        # ВАЖНО: наследник должен установить свои атрибуты, которые читает
-        # _create_detector, ДО вызова super().__init__().
         self.detector = self._create_detector(nfeatures)
 
     @abstractmethod
     def _create_detector(self, nfeatures):
-        pass
+        pass #наследник создаёт cv2.SIFT_create / cv2.ORB_create
 
     def _postprocess(self, descriptors):
         return descriptors.astype(np.float32)
@@ -100,14 +100,15 @@ class ClassicalExtractor(FeatureExtractor):
         if image is None or not isinstance(image, np.ndarray) or image.size == 0:
             return [], np.empty((0, self.descriptor_size), dtype=np.float32)
 
-        try:
+        try: 
+            #шаг 1: resize с сохранением пропорций (большая сторона ≤ image_size)
             resized = resize_keep_aspect(image, self.image_size, interpolation=cv2.INTER_AREA)
             if resized is None or resized.size == 0:
                 return [], np.empty((0, self.descriptor_size), dtype=np.float32)
-
+            #шаг 2: grayscale — SIFT/ORB работают с яркостью, не с цветом
             gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
             keypoints, descriptors = self.detector.detectAndCompute(gray, None)
-
+            #шаг 3: ключевые точки + дескрипторы
             if descriptors is None or len(keypoints) == 0:
                 return [], np.empty((0, self.descriptor_size), dtype=np.float32)
 
@@ -162,13 +163,10 @@ class SiftExtractor(ClassicalExtractor):
 
 
 class OrbExtractor(ClassicalExtractor):
-    """ORB (Rublee et al., 2011): детектор FAST + повернутый бинарный дескриптор BRIEF."""
+    """ORB: детектор FAST + повернутый бинарный дескриптор BRIEF."""
     name = "orb"
 
     def __init__(self, image_size=300, nfeatures=1000, fast_threshold=10):
-        # ВАЖНО: fast_threshold должен быть установлен ДО super().__init__,
-        # потому что ClassicalExtractor.__init__ вызывает self._create_detector(),
-        # а он читает self.fast_threshold.
         self.fast_threshold = fast_threshold
         super().__init__(image_size=image_size, nfeatures=nfeatures)
         self._params["fast_threshold"] = fast_threshold
@@ -209,6 +207,8 @@ class CnnExtractorBase(FeatureExtractor):
         self._validate_layer(model, self.layer)
 
         # 3. Только теперь обрезаем граф по слою.
+        # обрезает всё после layer .. — слои после не считаются.
+        # Возвращает GraphModule, который при вызове отдаёт {"features": tensor}.
         self.model = create_feature_extractor(
             model, return_nodes={self.layer: "features"}
         ).to(self.device)
@@ -257,6 +257,7 @@ class CnnExtractorBase(FeatureExtractor):
         """Создаёт модель torchvision с весами ImageNet."""
         pass
 
+    # каждый канал приведён к «среднее ≈ 0, разброс ≈ 1». Именно в таком виде сеть видела данные при обучении на ImageNet.
     def preprocess(self, image):
         resized = cv2.resize(
             image, (self.input_size, self.input_size), interpolation=cv2.INTER_CUBIC
@@ -266,17 +267,24 @@ class CnnExtractorBase(FeatureExtractor):
         )
         return (blob - self.MEAN) / self.STD
 
-    def detect_and_compute(self, image):
+    def detect_and_compute(self, image): 
+        """Прогоняет картинку через усечённую сеть и превращает карту признаков в дескрипторы."""
         blob = self.preprocess(image)
         with torch.no_grad():
+            # карта признаков layer ...
             features = self.model(torch.from_numpy(blob).to(self.device))["features"]
-        features = features[0].cpu().numpy()
+        features = features[0].cpu().numpy() #убрать партию (число картинок)
         c, fh, fw = features.shape
+        # «вытягивает» пространственные оси h и w в одну ось длиной h·w = 100.
+        # Было: 2048×10×10 — три измерения. Стало: 2048×100 — два измерения.
+        # Т транспонир-е Теперь каждая строка — это дескриптор одной клетки:
         descriptors = features.reshape(c, fh * fw).T.astype(np.float32)
         if self.l2_normalize:
             descriptors /= np.linalg.norm(descriptors, axis=1, keepdims=True) + 1e-7
         self._descriptor_size = c
 
+        # Ключевые точки» — центры клеток сетки
+        #для CNN нет ключевых точек в смысле SIFT. Но интерфейс detect_and_compute един для всех экстракторов — он должен вернуть (keypoints, descriptors). Поэтому создаются фиктивные точки — центры клеток сетки в координатах исходной картинки.
         h, w = image.shape[:2]
         cell_w, cell_h = w / fw, h / fh
         keypoints = [
