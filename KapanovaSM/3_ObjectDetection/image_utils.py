@@ -28,7 +28,13 @@ class Image:
         return cls(data)
 
     def to_blob(self, size: Tuple[int, int]) -> np.ndarray:
-        """Изменяет размер кадра и переводит BGR-пиксели в нормализованный RGB blob."""
+        """Изменяет размер кадра и переводит BGR-пиксели в нормализованный RGB blob.
+        Binary Large OBject многомерный числовой массив (4д тензор) кот нейрсеть приним на вход.  
+        # 1) resize до входа сети; 2) blobFromImage:
+        #    - 1.0/255.0  — нормализация пикселей в [0,1]
+        #    - swapRB=True — OpenCV читает BGR, а сеть ждёт RGB
+        #    - crop=False — не обрезать
+        #    → результат: тензор (1, 3, H, W), float32."""
         resized = cv2.resize(self.data, size)
         return cv2.dnn.blobFromImage(
             resized, 1.0 / 255.0, size=size, swapRB=True, crop=False
@@ -44,7 +50,16 @@ def read_image(path: str) -> np.ndarray:
 
 
 def read_classnames(path: str) -> Dict[int, str]:
-    """Читает именованные классы из текстового файла построчно."""
+    """Читает именованные классы из текстового файла построчно.
+    Открывает файл построчно (for index, line in enumerate(stream)).
+    enumerate даёт index — это номер строки, он же будет id класса.
+    line.strip() — убирает \n и пробелы по краям.
+    if name: — пропускает пустые строки (на случай, если в конце файла лишний \n).
+    Кладёт в словарь: classes[index] = name
+    для COCO получится словарь:
+    0: "person",
+    1: "bicycle",
+    2: "car",       # ← class_id=2, то, что фильтрует models.py"""
     classes: Dict[int, str] = {}
     with open(path, "r", encoding="utf-8") as stream:
         for index, line in enumerate(stream):

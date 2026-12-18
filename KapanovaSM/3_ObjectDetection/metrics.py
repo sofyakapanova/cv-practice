@@ -15,6 +15,7 @@ def load_ground_truth(path: str) -> Dict[int, List[Rectangle]]:
     with open(path, "r", encoding="utf-8") as stream:
         for line in stream:
             fields = line.strip().split()
+            # Формат строки: <frame_id> <class> <x1> <y1> <x2> <y2>.
             if len(fields) != 6:
                 continue
             frame_id = int(fields[0])
@@ -27,10 +28,12 @@ def load_ground_truth(path: str) -> Dict[int, List[Rectangle]]:
 
 def calculate_iou(first: Rectangle, second: Rectangle) -> float:
     """Вычисляет пересечение прямоугольников относительно их объединения."""
+    # Координаты пересечения.
     x1 = max(first[0], second[0])
     y1 = max(first[1], second[1])
     x2 = min(first[2], second[2])
     y2 = min(first[3], second[3])
+    # max(0, ...) — потому что пересечения может не быть вовсе.
     intersection = max(0, x2 - x1) * max(0, y2 - y1)
     first_area = max(0, first[2] - first[0]) * max(0, first[3] - first[1])
     second_area = max(0, second[2] - second[0]) * max(0, second[3] - second[1])
@@ -68,6 +71,8 @@ def evaluate_dataset(model, reader, ground_truth, iou_threshold=0.5, writer=None
         output_items = []
         for frame_id, frame, _ in batch:
             detections = model.detect(frame)
+            # Из Detection берём только прямоугольники — метки и confidence метрикам не нужны,
+            # так как все оставшиеся детекции и так класса CAR (фильтр в process_output).
             tp, fp, fn = calculate_frame_stats([item[0] for item in detections], ground_truth.get(frame_id, []), iou_threshold)
             true_positives += tp
             false_positives += fp

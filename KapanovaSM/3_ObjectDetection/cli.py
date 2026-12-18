@@ -15,6 +15,7 @@ def cli_argument_parser() -> argparse.ArgumentParser:
     # Путь к ONNX-файлу нейронной сети, которая выполняет детектирование.
     parser.add_argument("--model", required=True, help="ONNX model path")
     # Формат выходного тензора выбранной YOLO-модели.
+    # Определяет, как декодировать сырой выход сети (см. models.py).
     parser.add_argument("--model-type", choices=["yolov5", "yolov8", "yolo11"], default="yolov8")
     # Необязательный текстовый файл с именами классов набора COCO.
     parser.add_argument("--classes", help="Optional COCO class names text file")
