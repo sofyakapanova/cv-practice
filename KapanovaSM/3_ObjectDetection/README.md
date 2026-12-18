@@ -176,14 +176,21 @@ py -m venv .venv
 ## Запуск
 
 Команды запускаются из директории `3_ObjectDetection`.
+Для демонстрации сначала перейдите в папку проекта:
+
+```powershell
+Set-Location D:\cv-practice\cv-practice\KapanovaSM\3_ObjectDetection
+```
 
 ### Одно изображение
+
+Демонстрация на экране:
 
 ```powershell
 & .\.venv\Scripts\python.exe main.py --input car_detection_dataset\imgs_MOV03478\000000.jpg --model yolo11n.onnx --model-type yolo11 --classes coco.names --confidence 0.25
 ```
 
-Результат сохраняется в отдельный файл:
+Результат сохраняется в файл `result.jpg` в текущей папке `3_ObjectDetection`:
 
 ```powershell
 & .\.venv\Scripts\python.exe main.py --input car_detection_dataset\imgs_MOV03478\000000.jpg --model yolo11n.onnx --model-type yolo11 --classes coco.names --output result.jpg
@@ -205,12 +212,22 @@ py -m venv .venv
 
 ### Валидация
 
+Команды печатают метрики `TP`, `FP`, `FN`, `TPR` и `FDR` в терминале.
+По желанию можно сохранить кадры с детекциями: для `.mp4` используется файл,
+для папки — отдельные изображения.
+
 ```powershell
-& .\.venv\Scripts\python.exe main.py --input car_detection_dataset\imgs_MOV03478 --model yolov5su.onnx --model-type yolov8 --classes coco.names --ground-truth car_detection_dataset\mov03478_bboxes.txt --mode evaluate --confidence 0.25 --iou-metric 0.5
+& .\.venv\Scripts\python.exe main.py --input car_detection_dataset\imgs_MOV03478 --model yolov5su.onnx --model-type yolov5 --classes coco.names --ground-truth car_detection_dataset\mov03478_bboxes.txt --mode evaluate --confidence 0.25 --iou-metric 0.5
 
 & .\.venv\Scripts\python.exe main.py --input car_detection_dataset\imgs_MOV03478 --model yolov8s.onnx --model-type yolov8 --classes coco.names --ground-truth car_detection_dataset\mov03478_bboxes.txt --mode evaluate --confidence 0.25 --iou-metric 0.5
 
 & .\.venv\Scripts\python.exe main.py --input car_detection_dataset\imgs_MOV03478 --model yolo11n.onnx --model-type yolo11 --classes coco.names --ground-truth car_detection_dataset\mov03478_bboxes.txt --mode evaluate --confidence 0.25 --iou-metric 0.5
+```
+
+Сохранение одного файла с видео при валидации YOLO11n:
+
+```powershell
+& .\.venv\Scripts\python.exe main.py --input car_detection_dataset\imgs_MOV03478 --model yolo11n.onnx --model-type yolo11 --classes coco.names --ground-truth car_detection_dataset\mov03478_bboxes.txt --mode evaluate --confidence 0.25 --iou-metric 0.5 --output evaluation_result.mp4
 ```
 
 Для сохранения видео в режиме валидации используется `--output results.mp4`.
